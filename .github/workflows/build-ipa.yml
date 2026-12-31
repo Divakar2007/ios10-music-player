@@ -2,6 +2,11 @@ name: Build unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      otp_code:
+        description: "6-digit Apple verification code (only for Apple IDs with two-factor login)"
+        required: false
+        default: ""
   push:
     branches:
       - main
@@ -31,6 +36,7 @@ jobs:
         env:
           XCODES_USERNAME: ${{ secrets.APPLE_ID }}
           XCODES_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          XCODES_OTP: ${{ inputs.otp_code }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
@@ -52,7 +58,13 @@ jobs:
           brew install xcodesorg/made/xcodes || brew link --overwrite xcodes
           xcodes version
           # stdin is /dev/null so a two-factor prompt fails fast instead of hanging.
-          xcodes install 13.4.1 --experimental-unxip < /dev/null
+          # For an Apple ID with two-factor login, pass a fresh 6-digit code as the
+          # otp_code workflow input; xcodes reads it from stdin at the prompt.
+          if [ -n "${XCODES_OTP}" ]; then
+            printf '%s\n' "${XCODES_OTP}" | xcodes install 13.4.1 --experimental-unxip
+          else
+            xcodes install 13.4.1 --experimental-unxip < /dev/null
+          fi
           ls -ld /Applications/Xcode-13.4.1.app
 
       - name: Select Xcode 13.4.1
