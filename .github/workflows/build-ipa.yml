@@ -13,6 +13,7 @@ jobs:
   build-ipa:
     name: MusicPlayer.ipa (iOS 10.3.3, armv7/armv7s, unsigned)
     runs-on: macos-15-intel
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,19 +27,32 @@ jobs:
 
       - name: Install Xcode 13.4.1
         if: steps.xcode-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 45
         env:
           XCODES_USERNAME: ${{ secrets.APPLE_ID }}
           XCODES_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
           set -euo pipefail
           if [ -z "${XCODES_USERNAME}" ] || [ -z "${XCODES_PASSWORD}" ]; then
             echo "::error::GitHub secrets APPLE_ID and APPLE_PASSWORD must be set (Apple ID credentials for xcodes)."
             exit 1
           fi
-          brew install xcodesorg/made/xcodes aria2
-          xcodes install 13.4.1 --experimental-unxip
+          # aria2 is already on the runner image. Installing it again makes Homebrew
+          # upgrade it and build cmake from source on this Intel image, which is slow.
+          if command -v aria2c >/dev/null 2>&1; then
+            aria2c --version | head -1
+          else
+            brew install aria2
+          fi
+          # The runner image ships /usr/local/bin/xcodes. If brew cannot link the
+          # fresh bottle over it, relink explicitly so the new version is used.
+          brew install xcodesorg/made/xcodes || brew link --overwrite xcodes
+          xcodes version
+          # stdin is /dev/null so a two-factor prompt fails fast instead of hanging.
+          xcodes install 13.4.1 --experimental-unxip < /dev/null
           ls -ld /Applications/Xcode-13.4.1.app
 
       - name: Select Xcode 13.4.1
