@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       otp_code:
-        description: "6-digit Apple verification code (only for Apple IDs with two-factor login)"
+        description: "6-digit Apple verification code (optional; normally post the code on issue #1 while the run waits)"
         required: false
         default: ""
   push:
@@ -13,6 +13,10 @@ on:
 
 permissions:
   contents: read
+  issues: write
+
+env:
+  OTP_ISSUE: "1"
 
 jobs:
   build-ipa:
@@ -37,6 +41,7 @@ jobs:
           XCODES_USERNAME: ${{ secrets.APPLE_ID }}
           XCODES_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           XCODES_OTP: ${{ inputs.otp_code }}
+          GH_TOKEN: ${{ github.token }}
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
@@ -46,24 +51,58 @@ jobs:
             echo "::error::GitHub secrets APPLE_ID and APPLE_PASSWORD must be set (Apple ID credentials for xcodes)."
             exit 1
           fi
-          # aria2 is already on the runner image. Installing it again makes Homebrew
-          # upgrade it and build cmake from source on this Intel image, which is slow.
-          if command -v aria2c >/dev/null 2>&1; then
-            aria2c --version | head -1
+
+          # The runner image already ships aria2 and xcodes 2.2.1. Installing aria2
+          # again makes Homebrew upgrade it and build cmake from source on this Intel
+          # image, which is slow. Install only what is missing.
+          if command -v xcodes >/dev/null 2>&1; then
+            echo "Using preinstalled xcodes $(xcodes version)"
           else
-            brew install aria2
+            if command -v aria2c >/dev/null 2>&1; then
+              aria2c --version | head -1
+            else
+              brew install aria2
+            fi
+            brew install xcodesorg/made/xcodes || brew link --overwrite xcodes
           fi
-          # The runner image ships /usr/local/bin/xcodes. If brew cannot link the
-          # fresh bottle over it, relink explicitly so the new version is used.
-          brew install xcodesorg/made/xcodes || brew link --overwrite xcodes
-          xcodes version
-          # stdin is /dev/null so a two-factor prompt fails fast instead of hanging.
-          # For an Apple ID with two-factor login, pass a fresh 6-digit code as the
-          # otp_code workflow input; xcodes reads it from stdin at the prompt.
+
+          # Comment posted after this time counts as the 2FA code for this run.
+          STEP_START="$(date -u -v-30S +%Y-%m-%dT%H:%M:%SZ)"
+
+          # Print the 6-digit Apple two-factor code that the repo owner posts as a
+          # comment on OTP_ISSUE during this step, then delete that comment so the
+          # code is not left in public view.
+          wait_for_otp_from_issue() {
+            local deadline found cid code
+            deadline=$(( $(date +%s) + 900 ))
+            echo "Waiting up to 15 minutes for the Apple 2FA code on issue #${OTP_ISSUE}." >&2
+            echo "Post the code your phone receives at https://github.com/${GITHUB_REPOSITORY}/issues/${OTP_ISSUE}" >&2
+            while [ "$(date +%s)" -lt "${deadline}" ]; do
+              found="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${OTP_ISSUE}/comments?since=${STEP_START}&per_page=30" \
+                --jq '[.[] | select(.user.login == "Divakar2007") | {id: .id, code: (.body | gsub("[^0-9]"; ""))} | select((.code | length) == 6)] | if length > 0 then "\(.[-1].id) \(.[-1].code)" else "" end' || true)"
+              if [ -n "${found}" ]; then
+                cid="${found%% *}"
+                code="${found##* }"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" >/dev/null 2>&1 || true
+                echo "Got a 6-digit code from issue #${OTP_ISSUE}; sending it to xcodes." >&2
+                printf '%s\n' "${code}"
+                return 0
+              fi
+              sleep 3
+            done
+            echo "::error::No 2FA code comment arrived on issue #${OTP_ISSUE} within 15 minutes." >&2
+            return 1
+          }
+
+          # xcodes reads a two-factor code from stdin when the Apple ID has 2FA.
           if [ -n "${XCODES_OTP}" ]; then
             printf '%s\n' "${XCODES_OTP}" | xcodes install 13.4.1 --experimental-unxip
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            wait_for_otp_from_issue | xcodes install 13.4.1 --experimental-unxip
           else
-            xcodes install 13.4.1 --experimental-unxip < /dev/null
+            # Push-triggered runs must not wait: nobody is there to supply a code.
+            echo "::error::Xcode 13.4.1 is not cached yet and this run was not started manually. Start it with 'gh workflow run build-ipa.yml' and post the Apple 2FA code on issue #${OTP_ISSUE}."
+            exit 1
           fi
           ls -ld /Applications/Xcode-13.4.1.app
 
