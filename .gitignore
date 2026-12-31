@@ -1,0 +1,16 @@
+# macOS
+.DS_Store
+
+# Xcode build products and local state
+build/
+DerivedData/
+*.xcresult
+*.ipa
+Payload/
+
+# Xcode per-user data
+xcuserdata/
+*.xcuserstate
+
+# Local tooling
+.freebuff/

@@ -1,0 +1,97 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    name: MusicPlayer.ipa (iOS 10.3.3, armv7/armv7s, unsigned)
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Xcode 13.4.1
+        id: xcode-cache
+        uses: actions/cache@v4
+        with:
+          path: /Applications/Xcode-13.4.1.app
+          key: xcode-13.4.1-macos-15-intel
+
+      - name: Install Xcode 13.4.1
+        if: steps.xcode-cache.outputs.cache-hit != 'true'
+        env:
+          XCODES_USERNAME: ${{ secrets.APPLE_ID }}
+          XCODES_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          set -euo pipefail
+          if [ -z "${XCODES_USERNAME}" ] || [ -z "${XCODES_PASSWORD}" ]; then
+            echo "::error::GitHub secrets APPLE_ID and APPLE_PASSWORD must be set (Apple ID credentials for xcodes)."
+            exit 1
+          fi
+          brew install xcodesorg/made/xcodes aria2
+          xcodes install 13.4.1 --experimental-unxip
+          ls -ld /Applications/Xcode-13.4.1.app
+
+      - name: Select Xcode 13.4.1
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode-13.4.1.app
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build MusicPlayer (Release, iphoneos, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MusicPlayer.xcodeproj \
+            -scheme MusicPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package unsigned MusicPlayer.ipa
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/MusicPlayer.app"
+          rm -rf build/Payload build/MusicPlayer.ipa
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/MusicPlayer.app
+          (cd build/Payload && zip -qry ../MusicPlayer.ipa Payload)
+          unzip -l build/MusicPlayer.ipa
+          ls -lh build/MusicPlayer.ipa
+
+      - name: Verify architectures (armv7 / armv7s)
+        run: |
+          set -euo pipefail
+          BIN="build/Build/Products/Release-iphoneos/MusicPlayer.app/MusicPlayer"
+          lipo -info "$BIN"
+          ARCHS="$(lipo -archs "$BIN")"
+          echo "Binary architectures: $ARCHS"
+          for ARCH in armv7 armv7s; do
+            if ! echo " $ARCHS " | grep -q " $ARCH "; then
+              echo "::error::Missing $ARCH slice in MusicPlayer binary"
+              exit 1
+            fi
+          done
+          otool -l "$BIN" | grep -A4 LC_VERSION_MIN_IPHONEOS || true
+
+      - name: Upload MusicPlayer.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: MusicPlayer.ipa
+          path: build/MusicPlayer.ipa
+          if-no-files-found: error
+          retention-days: 30
